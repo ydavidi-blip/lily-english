@@ -1,0 +1,14 @@
+name = "lily-english"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+ALLOWED = "https://ydavidi-blip.github.io,http://localhost:8768"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "lily-english"
+database_id = "REPLACE_ME"
