@@ -11,4 +11,4 @@ crons = ["*/15 * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "lily-english"
-database_id = "REPLACE_ME"
+database_id = "df64fded-12cf-4844-850a-22016852f07c"

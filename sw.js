@@ -1,5 +1,5 @@
 /* Service worker: offline app shell + payload-less push (messages are pulled from the server inbox). */
-const SHELL = "lily-shell-v4";
+const SHELL = "lily-shell-v5";
 const FILES = ["./", "index.html", "style.css", "js/app.js", "js/content8.js", "js/vocab8.js", "js/tutor.js", "js/cloud.js", "js/boot.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e => { e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
