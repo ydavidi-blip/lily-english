@@ -41,13 +41,15 @@ function sayScore(target,heard){
   return m/tw.length;
 }
 function listenOnce(cb){
-  if(!SR)return;const it=quiz.items[quiz.i];
+  if(!SR)return;const q=quiz,i=q.i,it=q.items[i];
+  /* a late result must not be scored against the next sentence, or pull her back to a screen she left */
+  const still=()=>quiz===q&&q.i===i&&!q.done&&view.name==="quiz";
   try{
     const r=new SR();r.lang="en-US";r.interimResults=false;r.maxAlternatives=4;
-    r.onresult=e=>{const alts=[...e.results[0]].map(a=>a.transcript);const best=alts.sort((a,b)=>sayScore(it.say,b)-sayScore(it.say,a))[0]||"";quiz.listening=false;cb(best)};
-    r.onerror=e=>{quiz.listening=false;toast(e.error==="not-allowed"?"צריך לאשר גישה למיקרופון":"לא שמעתי. נסי שוב");renderQuiz()};
-    r.onend=()=>{if(quiz.listening){quiz.listening=false;renderQuiz()}};
-    quiz.listening=true;renderQuiz();r.start();
+    r.onresult=e=>{if(!still())return;const alts=[...e.results[0]].map(a=>a.transcript);const best=alts.sort((a,b)=>sayScore(it.say,b)-sayScore(it.say,a))[0]||"";q.listening=false;cb(best)};
+    r.onerror=e=>{q.listening=false;if(!still())return;toast(e.error==="not-allowed"?"צריך לאשר גישה למיקרופון":"לא שמעתי. נסי שוב");renderQuiz()};
+    r.onend=()=>{if(q.listening){q.listening=false;if(still())renderQuiz()}};
+    q.listening=true;renderQuiz();r.start();
   }catch(e){quiz.listening=false;toast("זיהוי הדיבור לא זמין כרגע")}
 }
 
@@ -87,9 +89,16 @@ function planSteps(){
     if(s&&s.kind==="topic")steps.push({key:"exam:"+ex.id,icon:"📅",label:`הכנה ל${ex.title}: ${topicById(s.k).he}`,sub:`עוד ${daysUntil(ex.date)} ימים למבחן`,run:()=>go("topic",{k:s.k,step:"exam:"+ex.id})});
     if(s&&s.kind==="mock")steps.push({key:"exam:"+ex.id,icon:"📅",label:`מבחן דמה: ${ex.title}`,sub:"המבחן מחר! סימולציה מלאה",run:()=>startQuiz("exam:"+ex.id,{n:20,step:"exam:"+ex.id})});
   }
-  const k=recommended();
-  if(k!=="voc"){const m=mastery(k);steps.push({key:"learn:"+k,icon:"👑",label:(m.n?"ממשיכים: ":"נושא חדש: ")+topicById(k).he,sub:m.days?"עוד יום אחד של 85% וזה שלך":"הסבר, דוגמאות ותרגול",run:()=>go("topic",{k,step:"learn:"+k})})}
-  steps.push({key:"voc",icon:"✨",label:"מילים: חדשות וחזרה",sub:"8 שאלות",run:()=>startQuiz("voc",{n:8,step:"voc"})});
+  /* the topic of the day is picked once, so finishing it completes the lesson */
+  if(!state.plan.learn||!topicById(state.plan.learn))state.plan.learn=recommended();
+  const k=state.plan.learn;
+  if(k!=="voc"){const m=mastery(k);steps.push({key:"learn:"+k,icon:"👑",label:(m.n?"ממשיכים: ":"נושא חדש: ")+topicById(k).he,sub:m.days?"ממשיכים להוכיח שהבנת":"הסבר, דוגמאות ותרגול",run:()=>go("topic",{k,step:"learn:"+k})})}
+  /* speaking every day; writing and words take turns */
+  const ms=missionOfTheDay();
+  steps.push({key:"talk",icon:"🦊",label:"לדבר עם מילו",sub:ms.title+" · כ־3 דקות",run:()=>startTalk(ms,"talk")});
+  if(parseDay(today()).getDate()%2)steps.push({key:"write",icon:"✍️",label:"לכתוב כמה משפטים",sub:"בדיקה, תיקון ושיפור",run:()=>startWriting("write")});
+  else if(PROFILE.level==="A")steps.push({key:"phon",icon:"🔤",label:"צלילים ואיות",sub:"8 מילים",run:()=>startQuiz("phon",{n:8,step:"phon"})});
+  else steps.push({key:"voc",icon:"✨",label:"מילים: חדשות וחזרה",sub:"8 שאלות",run:()=>startQuiz("voc",{n:8,step:"voc"})});
   return steps;
 }
 function homeTeacher(){
@@ -108,7 +117,9 @@ function bindTeacher(){
 function markStep(key){
   if(!key)return;if(state.plan.date!==today())state.plan={date:today(),done:[]};
   if(!state.plan.done.includes(key)){state.plan.done.push(key);
-    const steps=planSteps();if(steps.every(s=>state.plan.done.includes(s.key))){queueOverlay(()=>chestOverlay("השיעור של היום הושלם!","תיבת מורה 👑"));sendEvent({type:"plan_done"})}}
+    const steps=planSteps();if(steps.every(s=>state.plan.done.includes(s.key))){queueOverlay(()=>chestOverlay("השיעור של היום הושלם!","תיבת מורה 👑"));
+      /* after the activity's own report and the progress itself, so the parents' daily summary includes them */
+      setTimeout(async()=>{await pushState();sendEvent({type:"plan_done"})},50)}}
 }
 
 /* ---- after every round ---- */
@@ -126,7 +137,7 @@ function roundHooks(q){
   const mins=Math.max(1,Math.round((Date.now()-q.t0)/60000));
   sendEvent({type:"round",k:q.k,label:roundLabel(q),n,c,pct,mins,fast:q.fast||0,hw:q.hw||null,hwDone:!!q.hwDone,hints:q.usedHint||0});
 }
-function roundLabel(q){return q.k==="review"?"חזרה על טעויות":q.k==="mixed"?"תרגול מעורב":q.k==="placement"?"מבחן מיון":q.k==="listen"?"הקשבה":q.k==="speak"?"דיבור":q.k.startsWith("exam:")?"הכנה למבחן":(topicById(q.k)||{he:q.k}).he}
+function roundLabel(q){return q.k==="phon"?"צלילים ואיות":q.k==="review"?"חזרה על טעויות":q.k==="mixed"?"תרגול מעורב":q.k==="placement"?"מבחן מיון":q.k==="listen"?"הקשבה":q.k==="speak"?"דיבור":q.k.startsWith("exam:")?"הכנה למבחן":(topicById(q.k)||{he:q.k}).he}
 function resultsNote(q,pct){
   let h="";
   if(q.hw){const hw=state.hw.find(x=>x.id===q.hw);
@@ -155,7 +166,7 @@ function renderHomework(){
   <div class="stack">
     ${open.length?open.map(h=>{const late=new Date(h.due)<new Date();return `<div class="card hwc${late?" late":""}"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><b>${esc(h.title)}</b><br><small class="muted">${esc((TOPIC_OPTS().find(x=>x[0]===h.k)||[0,h.k])[1])} · ${h.n} שאלות · רף ${h.min}%</small><br><small class="${late?"bad":"muted"}">${late?"עבר המועד: ":"עד "}${fmtDue(h.due)}</small>${h.best?`<br><small>הכי טוב עד עכשיו: <span class="ltr">${h.best}%</span></small>`:""}</div>
       <div class="stack" style="gap:6px">${parent?"":`<button class="btn" data-hw="${h.id}" style="min-height:42px;padding:6px 14px">התחילי</button>`}<button class="linkbtn" data-del="${h.id}">מחיקה</button></div></div></div>`}).join(""):`<div class="card" style="text-align:center">אין שיעורי בית פתוחים 🎉</div>`}
-    <details class="card"${open.length?"":" open"}><summary><b>${parent?"הוספת שיעורי בית ללילי":"הוספת שיעורי בית מבית הספר"}</b></summary>
+    <details class="card"${open.length?"":" open"}><summary><b>${parent?"הוספת שיעורי בית ל"+esc(NAME):"הוספת שיעורי בית מבית הספר"}</b></summary>
       <div class="form">
         <label>מה צריך לעשות<input id="ht" class="inp" placeholder="למשל: תרגול Present Perfect" maxlength="60"></label>
         <label>נושא${topicSelect("hk","pf")}</label>

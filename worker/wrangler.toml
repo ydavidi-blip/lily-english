@@ -8,6 +8,9 @@ ALLOWED = "https://ydavidi-blip.github.io,http://localhost:8768"
 [triggers]
 crons = ["*/15 * * * *"]
 
+[ai]
+binding = "AI"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "lily-english"

@@ -52,7 +52,14 @@ const hav=p=>p==="3s"?"has":"have";
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const E=s=>`<bdi class="en">${esc(s)}</bdi>`;
 /* isolate every Latin run inside Hebrew text so punctuation stays with its English words */
-const bidi=s=>esc(s).replace(/[A-Za-z][A-Za-z0-9 '’.,!?\/+\-–()&;:]*[A-Za-z0-9.!?)]|[A-Za-z]/g,m=>`<bdi dir="ltr">${m}</bdi>`);
+/* English runs inside Hebrew text are isolated. The split happens on the raw text, before escaping. */
+const bidi=s=>String(s).split(/([A-Za-z](?:[A-Za-z0-9 '’.,!?\/+\-–()&;:…_]*[A-Za-z0-9.!?)])?)/).map((p,i)=>{
+  if(!(i%2))return esc(p);
+  /* punctuation after a single word, or a closing bracket opened in Hebrew, belongs to the Hebrew sentence */
+  const m=p.match(/[.!?)]+$/);let tail="";
+  if(m&&(!p.includes(" ")||(m[0].includes(")")&&!p.includes("(")))){tail=m[0];p=p.slice(0,-tail.length)}
+  return `<bdi dir="ltr"${p.length<26?' class="nw"':""}>${esc(p)}</bdi>${tail}`;
+}).join("");
 const notOf=x=>({am:"am not",is:"isn't",are:"aren't",was:"wasn't",were:"weren't",do:"don't",does:"doesn't",did:"didn't",has:"hasn't",have:"haven't",will:"won't"})[x];
 
 function subjNote(S){
@@ -363,9 +370,10 @@ function pickWord(){
   return pick(VOCAB);
 }
 function genVocabItem(w,others,r){
-  if(r<.35) return {k:"voc",t:"mc",ask:"מה פירוש המילה?",q:w[0],heOpts:1,o:[w[1],...others.map(x=>x[1])],ex:`${E(w[0])} = ${w[1]}. לדוגמה: ${E(w[2].replace("___",w[0]))}`};
-  if(r<.6) return {k:"voc",t:"mc",ask:"איך אומרים באנגלית?",qHe:1,q:w[1],o:[w[0],...others.map(x=>x[0])],ex:`${w[1]} = ${E(w[0])}. לדוגמה: ${E(w[2].replace("___",w[0]))}`};
-  return {k:"voc",t:"mc",ask:"איזו מילה משלימה את המשפט?",q:w[2],o:[w[0],...others.map(x=>x[0])],ex:`${E(w[0])} = ${w[1]}. משפטים אחרים: ${others.map(x=>E(x[0])+" = "+x[1]).join(" · ")}`};
+  const pic=(typeof WORD_PIC!=="undefined"&&WORD_PIC[w[0]])?WORD_PIC[w[0]]+" ":"";
+  if(r<.35) return {k:"voc",t:"mc",ask:pic+"מה פירוש המילה?",q:w[0],heOpts:1,o:[w[1],...others.map(x=>x[1])],ex:`${E(w[0])} = ${w[1]}. לדוגמה: ${E(w[2].replace("___",w[0]))}`};
+  if(r<.6) return {k:"voc",t:"mc",ask:pic+"איך אומרים באנגלית?",qHe:1,q:w[1],o:[w[0],...others.map(x=>x[0])],ex:`${w[1]} = ${E(w[0])}. לדוגמה: ${E(w[2].replace("___",w[0]))}`};
+  return {k:"voc",t:"mc",ask:pic+"איזו מילה משלימה את המשפט?",q:w[2],o:[w[0],...others.map(x=>x[0])],ex:`${E(w[0])} = ${w[1]}. משפטים אחרים: ${others.map(x=>E(x[0])+" = "+x[1]).join(" · ")}`};
 }
 
 /* ===================== reading ===================== */
@@ -469,7 +477,9 @@ const TOPICS=[
   sig:[],rules:[],ex:[]}},
 ];
 const GRAMMAR=["ps","pp","qn","st","nf","pa","pg","fw","pf"];
-const topicById=id=>TOPICS.find(t=>t.id===id);
+/* review cards that come out of a talk belong to no topic of the path */
+const TALK_TOPIC={id:"talk",he:"מהשיחה עם מילו",lesson:{f:[],ex:[]}};
+const topicById=id=>TOPICS.find(t=>t.id===id)||(id==="talk"?TALK_TOPIC:undefined);
 
 /* ===================== round building ===================== */
 function normItem(it){
@@ -522,15 +532,15 @@ function checkFill(item,input){
 }
 
 /* ===================== state & persistence ===================== */
-const NAME="לילי";
-const LS_KEY="marker-english-v1";
+const NAME=PROFILE.name;
+const LS_KEY=PROFILE.key;
 const dkey=d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
 const today=()=>dkey(new Date());
 const addDays=n=>{const d=new Date();d.setDate(d.getDate()+n);return dkey(d)};
 const SRS_INT=[1,3,7,14];
 const isDue=m=>!m.due||m.due<=today();
 const fresh=()=>({v:1,xp:0,goal:60,days:{},topics:{},mistakes:[],log:[],updatedAt:0,
-  gems:0,skin:"bubblegum",skins:["bubblegum"],badges:{},quests:{date:"",ids:[],prog:{},claimed:[],bonus:false},
+  gems:0,skin:PROFILE.skin,skins:[PROFILE.skin],writings:[],coach:{done:{},hat:"none",hats:["none"],talks:[],words:{}},badges:{},quests:{date:"",ids:[],prog:{},claimed:[],bonus:false},
   best:{speed:0,combo:0},cleared:0,rounds:0,flags:{},
   mast:{},place:{},placed:0,words:{},hw:[],exams:[],plan:{date:"",done:[]},cfg:{}});
 let state=fresh();
@@ -573,20 +583,43 @@ function tstat(k){return state.topics[k]||(state.topics[k]={hist:[],total:0,corr
 function dayRec(){const d=today();return state.days[d]||(state.days[d]={q:0,c:0,xp:0})}
 /* mastery = at least 8 answers with 85%+ accuracy on two different days */
 function mastDays(k){const m=state.mast[k];if(!m)return 0;return Object.values(m.d||{}).filter(x=>x.q>=8&&x.c/x.q>=.85).length}
-function isMastered(k){return mastDays(k)>=2}
+/* proof of understanding, four kinds of evidence: alone (no hint, first try) on two good days,
+   in two different question forms, "how did you know?" answered, and still right 3+ days later.
+   A crown that was already earned stays. */
+function evidence(k){
+  const m=state.mast[k]||{},good=Object.entries(m.d||{}).filter(([,x])=>x.q>=8&&x.c/x.q>=.85).map(([d])=>d).sort();
+  const span=good.length>1?(new Date(good[good.length-1])-new Date(good[0]))/864e5:0;
+  return {alone:good.length>=2,form:Object.keys(m.f||{}).length>=formsNeeded(k),why:!WHY[k]||(m.why||0)>0,later:span>=3};
+}
+/* some topics only have one kind of question; asking for two would make their crown impossible */
+const FORMS={};
+function formsNeeded(k){
+  if(!FORMS[k]){const seen=new Set();if(GEN[k])for(let i=0;i<60;i++)seen.add(GEN[k]().t);(typeof HAND!=="undefined"?HAND:[]).forEach(it=>{if(it.k===k&&it.t!=="teach")seen.add(it.t)});FORMS[k]=Math.min(2,seen.size||2)}
+  return FORMS[k];
+}
+function isMastered(k){if((state.mast[k]||{}).at)return true;const e=evidence(k);return e.alone&&e.form&&e.why&&e.later}
+const EVIDENCE_HE={alone:"לבד, בשני ימים שונים",form:"בשני סוגי שאלות",why:"להסביר איך ידעת",later:"גם אחרי 3 ימים"};
+const minutesToday=()=>Math.floor(((state.days[today()]||{}).sec||0)/60);
+const GOAL_MIN=10,MAX_MIN=15;
 function mastery(k){const t=state.topics[k];const h=t?t.hist:[];const ms=isMastered(k);if(!h.length)return {acc:0,n:0,stars:0,mastered:ms,days:mastDays(k)};const acc=h.reduce((a,b)=>a+b,0)/h.length;
   const stars=ms?3:h.length<8?0:acc>=.75?2:acc>=.5?1:0;return {acc,n:h.length,stars,mastered:ms,days:mastDays(k)}}
 function streakDays(){let n=0;const d=new Date();if(!(state.days[today()]||{}).q)d.setDate(d.getDate()-1);
   for(;;){if((state.days[dkey(d)]||{}).q){n++;d.setDate(d.getDate()-1)}else break}return n}
+/* passed today, or waiting for the "3 days later" check: move on meanwhile instead of repeating it daily */
+function resting(k){
+  const good=Object.entries((state.mast[k]||{}).d||{}).filter(([,x])=>x.q>=8&&x.c/x.q>=.85).map(([d])=>d).sort();
+  return good.includes(today())||(good.length>=2&&(new Date(today())-new Date(good[0]))/864e5<3);
+}
 function recommended(){
-  const open=GRAMMAR.filter(k=>!isMastered(k));if(!open.length)return "voc";
+  let open=GRAMMAR.filter(k=>!isMastered(k));if(!open.length)return "voc";
+  const awake=open.filter(k=>!resting(k));if(awake.length)open=awake;
   const weak=open.filter(k=>!(state.place[k]>=.85));return (weak[0]||open[0]);
 }
 const totalCorrect=()=>Object.values(state.topics).reduce((a,t)=>a+(t.correct||0),0);
 const totalAnswers=()=>Object.values(state.topics).reduce((a,t)=>a+(t.total||0),0);
 
 /* ---- levels ---- */
-const TITLES=["מתחילה","חוקרת מילים","קוסמת דקדוק","כוכבת עולה","נסיכת האנגלית","דוכסית הזמנים","מלכת האנגלית","אגדה אנגלית"];
+const TITLES=PROFILE.titles;
 const need=n=>50*(n-1)*n;
 function levelInfo(xp){xp=xp==null?state.xp:xp;let l=1;while(xp>=need(l+1))l++;return {lvl:l,cur:xp-need(l),span:need(l+1)-need(l),title:TITLES[Math.min(l-1,TITLES.length-1)]}}
 
@@ -637,7 +670,10 @@ const BADGES=[
   {id:"reader",he:"תולעת ספרים",d:"סבב הבנת הנקרא",c:"var(--accent-2)",test:()=>!!state.flags.read},
   {id:"ws",he:"סגרתי את הדף",d:"פתרת את דפי העבודה",c:"var(--mint)",test:()=>!!state.flags.ws},
   {id:"style",he:"סטייליסטית",d:"פתחת ערכת צבעים",c:"var(--accent)",test:()=>state.skins.length>1},
-  {id:"queen",he:"מלכת האנגלית",d:"הגעת לרמה 7",c:"var(--gold)",test:()=>levelInfo().lvl>=7},
+  {id:"queen",he:TITLES[6],d:"הגעת לרמה 7",c:"var(--gold)",test:()=>levelInfo().lvl>=7},
+  {id:"talk1",he:"מדברת!",d:"שיחה ראשונה עם מילו",c:"var(--flame)",test:()=>((state.coach||{}).talks||[]).length>=1},
+  {id:"talk10",he:"פטפטנית באנגלית",d:"10 שיחות עם מילו",c:"var(--accent-2)",test:()=>((state.coach||{}).talks||[]).length>=10},
+  {id:"writer",he:"סופרת",d:"5 טקסטים שכתבת",c:"var(--mint)",test:()=>(state.writings||[]).length>=5},
 ];
 function checkBadges(){
   for(const b of BADGES){if(!state.badges[b.id]&&b.test()){state.badges[b.id]=today();toast(`פרס חדש: ${b.he}`,MEDAL(b.c));sfx("badge")}}
@@ -653,7 +689,8 @@ function record(item,ok,xp,given,isReview){
   const before=levelInfo().lvl;
   const k=item.k,ts=tstat(k);ts.hist.push(ok?1:0);if(ts.hist.length>30)ts.hist.shift();ts.total++;if(ok)ts.correct++;
   const d=dayRec();d.q++;if(ok)d.c++;d.xp+=xp;state.xp+=xp;
-  if(GRAMMAR.includes(k)){const m=state.mast[k]||(state.mast[k]={d:{}});const md=m.d[today()]||(m.d[today()]={q:0,c:0});md.q++;if(ok)md.c++;
+  if(GRAMMAR.includes(k)){const m=state.mast[k]||(state.mast[k]={d:{}});const md=m.d[today()]||(m.d[today()]={q:0,c:0});const helped=ok&&quiz&&quiz.hint;
+    if(item.why){if(ok)m.why=(m.why||0)+1}else if(!helped){md.q++;if(ok){md.c++;(m.f||(m.f={}))[item.t]=1}}
     if(!m.at&&isMastered(k)){m.at=today();queueOverlay(()=>masteredOverlay(k))}
     const ks=Object.keys(m.d).sort();while(ks.length>20)delete m.d[ks.shift()];}
   if(item.w){const w=state.words[item.w]||(state.words[item.w]={box:0,due:today()});w.seen=1;
@@ -763,20 +800,35 @@ nav.addEventListener("click",e=>{const b=e.target.closest("[data-go]");if(b)go(b
 
 function render(){
   ensureQuests();
-  nav.hidden=view.name==="quiz"||view.name==="speed"||isParentDevice();
+  nav.hidden=["quiz","speed","talk","talksum","write","who"].includes(view.name)||isParentDevice();
   if(isParentDevice()&&!["pdash","settings","parent","homework","exams"].includes(view.name)){view={name:"pdash"}}
   const map={home:"home",awards:"awards",mistakes:"mist",parent:"parent",pdash:"parent",settings:"parent"};
   ["home","awards","mist","parent"].forEach(n=>document.getElementById("nav-"+n).classList.toggle("on",map[view.name]===n));
   document.getElementById("mbadge").innerHTML=state.mistakes.length?`<span class="nbadge">${state.mistakes.length}</span>`:"";
   ({home:renderHome,topic:renderTopic,quiz:renderQuiz,results:renderResults,mistakes:renderMistakes,parent:renderParent,awards:renderAwards,speed:renderSpeed,
-    exams:renderExams,homework:renderHomework,settings:renderSettings,pdash:renderParentDash})[view.name]();
+    exams:renderExams,homework:renderHomework,settings:renderSettings,pdash:renderParentDash,
+    talk:renderTalk,talksum:renderTalkSum,missions:renderMissions,write:renderWrite,who:renderWho})[view.name]();
+}
+function renderWho(){
+  const last=profileChosen()?PROFILE.id:null;
+  app.innerHTML=`<div class="stack" style="padding-top:28px;text-align:center;align-items:center">${miloSvg()}<h1>Hi! I'm Milo</h1><p>מי לומדת ומתרגלת עכשיו?</p>
+    ${Object.values(PROFILES).map(p=>`<button class="btn wide${last&&p.id!==last?" ghost":""}" data-who="${p.id}">${esc(p.name)}</button>`).join("")}</div>`;
+  app.querySelectorAll("[data-who]").forEach(b=>b.onclick=()=>{
+    const id=b.dataset.who;
+    try{sessionStorage.setItem("eng-asked","1")}catch(e){}
+    if(id!==PROFILE.id){setProfile(id);return}
+    try{localStorage.setItem(PROFILE_KEY,id)}catch(e){}
+    go("home");
+    if(paired()&&!cloud.push)askPush();
+  });
 }
 
 /* ---- home ---- */
 function mascotLine(){
   const d=state.days[today()]||{q:0,xp:0},st=streakDays();
-  if(!state.xp) return `היי ${NAME}! אני הכתר שלך. כל תשובה נכונה מקדמת אותך בדרך לכתר של מלכת האנגלית.`;
-  if(d.xp>=state.goal) return `היעד של היום הושג! ${NAME}, את מלכה. רוצה עוד יהלומים? נסי את אתגר המהירות.`;
+  if(!state.xp) return `היי ${NAME}! אני מילו. נדבר, נקרא ונכתוב באנגלית, קצת בכל יום.`;
+  if(minutesToday()>=MAX_MIN) return `תרגלת ${minutesToday()} דקות. מספיק להיום, נתראה מחר!`;
+  if(d.xp>=state.goal) return `היעד של היום הושג! כל הכבוד ${NAME}.`;
   if(st>=2&&!d.q) return `יש לך ${st} ימים ברצף. סבב אחד קטן היום ושומרים עליו!`;
   if(state.mistakes.length>=5) return `${state.mistakes.length} טעויות מחכות לתיקון. כל תיקון מקרב אותך למשימה היומית.`;
   return pick([`עוד ${state.goal-d.xp} XP ליעד של היום. את יכולה!`,`${NAME}, מה דעתך לנסות לשבור את השיא שלך באתגר המהירות?`,`כל סבב שמסתיים פותח תיבת אוצר. מה יהיה בה הפעם?`]);
@@ -790,11 +842,12 @@ function renderHome(){
     return `<div class="quest${done?" done":""}"><span>${q.he}</span><span class="rw">${done?"✓":`<span class="ltr">${p}/${q.goal}</span>`} ${GEM}${QREWARD}</span><div class="qb"><i style="width:${Math.round(p/q.goal*100)}%"></i></div></div>`}).join("");
   app.innerHTML=`
   <div class="top">
-    <div class="brand">${CROWN}<div><h1><b>${NAME}</b></h1><small>מלכת האנגלית</small></div></div>
+    <div class="brand">${CROWN}<div><h1><b>${NAME}</b></h1><small>${PROFILE.app}</small></div></div>
     <div class="pills"><span class="pill" title="ימים ברצף">${FLAME}<span class="ltr">${streak}</span></span><span class="pill" title="יהלומים">${GEM}<span class="ltr">${state.gems}</span></span></div>
   </div>
   <div class="stack">
-    <div class="mascot">${CROWN.replace('class="crown"','')}<div class="bubble">${esc(mascotLine())}</div></div>
+    <div class="talkhead">${miloSvg()}<div class="bubble">${esc(mascotLine())}</div></div>
+    <button class="btn wide talkcta" data-act="talk">🦊 לדבר עם מילו<small>${esc(missionOfTheDay().pic+" "+missionOfTheDay().title)}</small></button>
     <div class="hero">
       <div class="lv"><div class="lvbadge">${L.lvl}</div><div><div class="sub">רמה ${L.lvl}</div><div class="title">${esc(L.title)}</div></div></div>
       <div class="xpbar"><i style="width:${Math.round(L.cur/L.span*100)}%"></i></div>
@@ -802,14 +855,17 @@ function renderHome(){
     </div>
     ${homeTeacher()}
     <div class="card daily">
-      <div class="ring"><svg viewBox="0 0 84 84"><circle cx="42" cy="42" r="${R}" fill="none" stroke="var(--surface-2)" stroke-width="10"/><circle cx="42" cy="42" r="${R}" fill="none" stroke="var(--mint)" stroke-width="10" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-gp)}"/></svg>
-        <div class="c"><div><b class="ltr">${d.xp}</b><br><small>מתוך ${state.goal} XP</small></div></div></div>
+      <div class="ring"><svg viewBox="0 0 84 84"><circle cx="42" cy="42" r="${R}" fill="none" stroke="var(--surface-2)" stroke-width="10"/><circle cx="42" cy="42" r="${R}" fill="none" stroke="var(--mint)" stroke-width="10" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C*(1-Math.min(1,minutesToday()/GOAL_MIN))}"/></svg>
+        <div class="c"><div><b class="ltr">${minutesToday()}</b><br><small>מתוך ${GOAL_MIN} דק׳</small></div></div></div>
       <div class="quests"><b style="font-size:15px">המשימות של היום</b>${qs}</div>
     </div>
     <div class="tiles">
       <button class="tile" style="--c:var(--flame)" data-act="speed"><b>אתגר מהירות</b><small>60 שניות. השיא שלך: <span class="ltr">${state.best.speed}</span></small><svg class="big" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h6l-1 8 9-12h-6z"/></svg></button>
       <button class="tile" style="--c:var(--accent)" data-act="review" ${state.mistakes.length?"":"disabled"}>${state.mistakes.length?`<span class="cnt ltr">${state.mistakes.length}</span>`:""}<b>תיקון טעויות</b><small>${state.mistakes.length?"כל תיקון = נקודות":"אין טעויות פתוחות"}</small>${REDO.replace('aria-hidden','class="big" aria-hidden')}</button>
-      <button class="tile" style="--c:var(--mint)" data-act="ws"><b>דפי העבודה</b><small>דף 4 + דף 5 מהכיתה</small>${BOOK.replace('aria-hidden','class="big" aria-hidden')}</button>
+      <button class="tile" style="--c:var(--mint)" data-act="write"><b>כתיבה</b><small>כותבים, מתקנים, משתפרים</small><span class="big" style="font-size:44px;line-height:1">✍️</span></button>
+      <button class="tile" style="--c:var(--accent-2)" data-act="missions"><b>משימות שיחה</b><small>${Object.keys((state.coach||{}).done||{}).length} מתוך ${missionsFor().length}</small><span class="big" style="font-size:44px;line-height:1">💬</span></button>
+      ${PROFILE.level==="A"?`<button class="tile" style="--c:#1E9BFF" data-act="phon"><b>צלילים ואיות</b><small>שומעים ובוחרים</small><span class="big" style="font-size:44px;line-height:1">🔤</span></button>`
+        :`<button class="tile" style="--c:var(--mint)" data-act="ws"><b>דפי העבודה</b><small>דף 4 + דף 5 מהכיתה</small>${BOOK.replace('aria-hidden','class="big" aria-hidden')}</button>`}
       <button class="tile" style="--c:var(--accent-2)" data-act="mixed"><b>תרגול מעורב</b><small>כל הזמנים יחד, כמו במבחן</small>${MIX.replace('aria-hidden','class="big" aria-hidden')}</button>
       <button class="tile" style="--c:#1E9BFF" data-act="listen"><b>הקשבה</b><small>שומעים משפט ומשלימים</small><span class="big" style="font-size:44px;line-height:1">🎧</span></button>
       <button class="tile" style="--c:#10B98A" data-act="speak"><b>דיבור</b><small>אומרים בקול, האפליקציה בודקת</small><span class="big" style="font-size:44px;line-height:1">🎤</span></button>
@@ -829,7 +885,8 @@ function renderHome(){
   app.querySelectorAll("[data-start]").forEach(b=>b.onclick=()=>startQuiz(b.dataset.start));
   app.querySelectorAll("[data-act]").forEach(b=>b.onclick=()=>{const a=b.dataset.act;
     if(a==="review")startReview();else if(a==="mixed")startQuiz("mixed");else if(a==="ws")go("topic",{k:"ws"});else if(a==="speed")go("speed",{phase:"intro"});
-    else if(a==="listen")startQuiz("listen");else if(a==="speak")startQuiz("speak");else if(a==="exam")go("exams");else if(a==="hw")go("homework")});
+    else if(a==="listen")startQuiz("listen");else if(a==="speak")startQuiz("speak");else if(a==="exam")go("exams");else if(a==="hw")go("homework");
+    else if(a==="talk")startTalk(null,"talk");else if(a==="write")startWriting("write");else if(a==="missions")go("missions");else if(a==="phon")startQuiz("phon",{n:10})});
   bindTeacher();
 }
 
@@ -849,7 +906,7 @@ function renderTopic(){
     ${L.ex.length?`<b>דוגמאות: לחצי על הרמקול כדי לשמוע</b>`:""}
     ${L.ex.map(([en,he])=>`<div class="ex"><div class="row" style="justify-content:space-between"><span class="en">${esc(en)}</span>${canSpeak?`<button class="iconbtn" data-say="${esc(en)}" aria-label="השמעה">${SPK}</button>`:""}</div><span class="he">${esc(he)}</span></div>`).join("")}
     ${L.mist?`<div class="card stack" style="gap:8px"><b>טעויות נפוצות: שימי לב!</b><div class="mistbox">${L.mist.map(([w,r,why])=>`<div class="mrow"><span class="x en">✗ ${esc(w)}</span><span class="v en">✓ ${esc(r)}</span><small>${bidi(why)}</small></div>`).join("")}</div></div>`:""}
-    ${GRAMMAR.includes(t.id)?`<div class="card" style="font-size:15px">${m.mastered?`👑 <b>שלטת בנושא!</b> הוא יחזור מדי פעם בחזרות כדי שלא יישכח.`:`<b>איך מגיעים לכתר בנושא?</b> 85% ומעלה (לפחות 8 שאלות) בשני ימים שונים. ${m.days?`יש לך כבר יום אחד ✓`:""}`}</div>`:""}
+    ${GRAMMAR.includes(t.id)?`<div class="card" style="font-size:15px">${m.mastered?`👑 <b>שלטת בנושא!</b> הוא יחזור מדי פעם בחזרות כדי שלא יישכח.`:`<b>איך מגיעים לכתר בנושא?</b> לא מספיק לענות נכון פעם אחת. צריך להראות שהבנת:${Object.entries(evidence(t.id)).map(([k,v])=>`<div>${v?"✅":"⬜"} ${EVIDENCE_HE[k]}</div>`).join("")}`}</div>`:""}
   </div>
   <div class="actions"><button class="btn" id="go">${t.id==="ws"?`פתרי את הדפים (${HAND.filter(h=>h.k==="ws").length} שאלות)`:t.id==="read"?"יאללה! (8 שאלות)":"יאללה, לתרגל! (10 שאלות)"}</button></div>`;
   document.getElementById("back").onclick=()=>go("home");
@@ -867,6 +924,8 @@ function startQuiz(k,opts){
   else if(k.startsWith("exam:"))items=examItems(k.slice(5),opts.n||15);
   else if(k==="topics")items=topicsItems(opts.topics||[],opts.n||10);
   else items=itemsFor(k,opts.n||10);
+  /* one "how did you know?" question, after a few answers of the same topic */
+  if(GRAMMAR.includes(k)&&!opts.hw&&WHY[k])items.splice(Math.min(5,items.length),0,whyItem(k));
   const learn=GRAMMAR.includes(k)&&mastery(k).n<10;
   quiz={k,items,i:0,res:[],xp:0,combo:0,review:false,hw:opts.hw||null,step:opts.step||null,place:k==="placement",learn,retries:0,wrongRun:0,t0:Date.now(),fast:0};prepItem();go("quiz");
 }
@@ -885,7 +944,7 @@ function prepItem(){
 const PRAISE=["Amazing!","Nailed it!","Queen!","Brilliant!","Perfect!","You got it!","Wow!"];
 function renderQuiz(){
   const it=quiz.items[quiz.i],n=quiz.items.length;
-  const label=quiz.hw?"שיעורי בית":quiz.k==="review"?"חזרה על טעויות":quiz.k==="mixed"?"תרגול מעורב":quiz.k==="placement"?"מבחן מיון":quiz.k==="listen"?"הקשבה":quiz.k==="speak"?"דיבור":quiz.k.startsWith("exam:")?"הכנה למבחן":quiz.k==="topics"?"תרגול נושאים":topicById(quiz.k).he;
+  const label=quiz.hw?"שיעורי בית":quiz.k==="phon"?"צלילים ואיות":quiz.k==="review"?"חזרה על טעויות":quiz.k==="mixed"?"תרגול מעורב":quiz.k==="placement"?"מבחן מיון":quiz.k==="listen"?"הקשבה":quiz.k==="speak"?"דיבור":quiz.k.startsWith("exam:")?"הכנה למבחן":quiz.k==="topics"?"תרגול נושאים":topicById(quiz.k).he;
   if(it.t==="teach"){renderTeach(it,label);return}
   let body="";
   if(it.aud) body+=`<button class="btn wide" id="play" style="--c:var(--accent-2)">${SPK} השמעה (אפשר שוב ושוב)</button>`;
@@ -903,12 +962,12 @@ function renderQuiz(){
     if(L&&L.f.length) body+=quiz.hint?`<div class="hintbox">${L.f.map(([s,x])=>`<div><b>${esc(s)}</b> <span class="${/[א-ת]/.test(x)?"":"en"}">${esc(x)}</span></div>`).join("")}</div>`:`<button class="linkbtn" id="hintbtn">💡 רמז: להזכיר לי את הנוסחה</button>`;
   }
   if(it.t==="fill"){
-    body+=it.aud?"":`<div class="hint">verb: <b>${esc(it.h)}</b></div>
+    body+=(it.aud?"":`<div class="hint">${esc(it.hl||"verb")}: <b>${esc(it.h)}</b></div>`)+`
     <input id="ans" class="ans${quiz.fb?(quiz.fb.cls==="ok"?" ok":quiz.fb.cls==="no"?" no":""):""}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="type here…" value="${esc(quiz.given)}" ${quiz.done?"disabled":""}>`;
   }
   if(it.t==="mc"){
     body+=`<div class="opts">${quiz.opts.map((o,i)=>{let c="";if(quiz.done){if(o===it.o[0])c=" ok";else if(o===quiz.given)c=" no"}
-      return `<button class="opt${it.heOpts?" he":""}${c}" data-o="${i}" ${quiz.done?"disabled":""}>${esc(o)}</button>`}).join("")}</div>`;
+      return `<button class="opt${it.heOpts?" he":""}${c}" data-o="${i}" ${quiz.done?"disabled":""}>${it.heOpts?bidi(o):esc(o)}</button>`}).join("")}</div>`;
   }
   if(it.t==="order"){
     const bcls=quiz.fb?(quiz.fb.cls==="ok"?" ok":quiz.fb.cls==="no"?" no":""):"";
@@ -1001,7 +1060,7 @@ function submit(){
 }
 /* a fresh version of the same skill: a newly generated item of the same topic, or the same hand-written item reshuffled */
 function twinOf(it){
-  if(it.passage!=null)return null;
+  if(it.passage!=null||it.why)return null;
   let t=null;
   if(it.k==="voc"&&it.w){const w=VOCAB.find(x=>x[0]===it.w);if(w)t=genVocabItem(w,shuffle(VOCAB.filter(x=>x!==w)).slice(0,3),Math.random());if(t)t.w=it.w}
   else if(GEN[it.k]&&!HAND.includes(it)&&it.k!=="ws"){for(let g=0;g<6;g++){const c=normItem(GEN[it.k]());if(c.id!==it.id){t=c;break}}}
@@ -1025,7 +1084,10 @@ function renderTeach(it,label){
   document.getElementById("quit").onclick=()=>{if(quiz.res.length)go("results");else go("home")};
   document.getElementById("next").onclick=()=>{quiz.i++;if(quiz.i>=quiz.items.length){finishRound();return}prepItem();renderQuiz();window.scrollTo(0,0)};
 }
-function next(){quiz.i++;if(quiz.i>=quiz.items.length){finishRound();return}prepItem();renderQuiz();window.scrollTo(0,0)}
+function next(){
+  /* at 15 minutes no new question is opened (homework and placement may finish) */
+  if(minutesToday()>=MAX_MIN&&!quiz.place&&!quiz.hw&&quiz.i+1<quiz.items.length){quiz.items.length=quiz.i+1;toast("תרגלת "+MAX_MIN+" דקות. מסיימים להיום 👏")}
+  quiz.i++;if(quiz.i>=quiz.items.length){finishRound();return}prepItem();renderQuiz();window.scrollTo(0,0)}
 function finishRound(){
   const scored=quiz.res.filter(r=>!r.item.retry&&!r.skip),n=scored.length,c=scored.filter(r=>r.ok).length;
   quiz.pct=n?Math.round(c/n*100):0;
@@ -1057,10 +1119,12 @@ function renderResults(){
       ${quiz.chest?`<button class="btn gold wide" id="chestbtn">פתחי את תיבת האוצר</button>`:""}
     </div>
     ${hwMsg}
+    <div class="card" id="feel" style="text-align:center"><b>איך היה הסבב?</b><div class="row" style="justify-content:center;gap:10px;margin-top:8px">${[["easy","😎 קל"],["ok","🙂 בסדר"],["hard","😵 קשה"]].map(([v,l])=>`<button class="btn ghost" data-feel="${v}">${l}</button>`).join("")}</div></div>
     ${wrong.length?`<h3>מה לחזור עליו</h3><p class="muted" style="font-size:15px">השאלות האלה נכנסו לחזרה. הן יחזרו מחר, אחרי 3 ימים, אחרי שבוע ואחרי שבועיים, עד שהן יושבות בזיכרון.</p>
     <div class="mlist">${wrong.map(r=>mistakeCard(r.item,r.given)).join("")}</div>`:`<p style="text-align:center;font-weight:700">כל התשובות נכונות בניסיון הראשון!</p>`}
   </div>
   <div class="actions"><button class="btn" id="again">${quiz.review?"עוד תיקונים":"עוד סבב"}</button><button class="btn ghost" id="home">למסע</button></div>`;
+  app.querySelectorAll("[data-feel]").forEach(b=>b.onclick=()=>{const d=dayRec();(d.feel||(d.feel={}))[b.dataset.feel]=(d.feel[b.dataset.feel]||0)+1;touch();document.getElementById("feel").innerHTML=b.dataset.feel==="hard"?"<b>תודה שסיפרת. בפעם הבאה נלך צעד-צעד 💪</b>":"<b>תודה!</b>"});
   if(pct>=70)confetti(pct===100?160:100,.3);
   const cb=document.getElementById("chestbtn");
   if(cb)cb.onclick=()=>{quiz.chest=false;cb.remove();queueOverlay(()=>chestOverlay("תיבת אוצר!","הרווחת אותה כשסיימת את הסבב"))};
@@ -1182,11 +1246,13 @@ function renderAwards(){
       return `<div class="skin${on?" on":""}"><div class="sw" style="background:linear-gradient(135deg,${s.c[0]},${s.c[1]})"></div><b>${esc(s.he)}</b>
         ${on?`<span class="muted" style="font-size:14px">בשימוש</span>`:own?`<button class="btn ghost" data-use="${s.id}" style="min-height:40px;font-size:15px;padding:6px">להפעיל</button>`
           :`<button class="btn" data-buy="${s.id}" style="min-height:40px;font-size:15px;padding:6px" ${state.gems<s.price?"disabled":""}><span class="pr">${GEM}${s.price}</span></button>`}</div>`}).join("")}</div>
+    <div class="card row" style="justify-content:space-between"><b>מחליפים לומדת</b><button class="btn ghost" id="swp" style="min-height:40px;font-size:15px;padding:6px 14px">${esc(Object.values(PROFILES).find(p=>p.id!==PROFILE.id).name)}</button></div>
     <div class="card row" style="justify-content:space-between"><b>צלילים</b><button class="btn ghost" id="snd" style="min-height:40px;font-size:15px;padding:6px 14px">${soundOn?"פועלים":"כבויים"}</button></div>
   </div>`;
   app.querySelectorAll("[data-buy]").forEach(b=>b.onclick=()=>{const s=SKINS.find(x=>x.id===b.dataset.buy);if(state.gems<s.price)return;
     state.gems-=s.price;state.skins.push(s.id);state.skin=s.id;applySkin();sfx("badge");confetti(90,.4);checkBadges();touch();toast(`ערכת "${s.he}" נפתחה!`);renderAwards()});
   app.querySelectorAll("[data-use]").forEach(b=>b.onclick=()=>{state.skin=b.dataset.use;applySkin();touch();renderAwards()});
+  document.getElementById("swp").onclick=()=>setProfile(Object.keys(PROFILES).find(id=>id!==PROFILE.id));
   document.getElementById("snd").onclick=()=>{soundOn=!soundOn;try{localStorage.setItem("lily-sound",soundOn?"1":"0")}catch(e){}if(soundOn)sfx("ok");renderAwards()};
 }
 

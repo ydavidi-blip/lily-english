@@ -2,13 +2,21 @@
 // Sync of the kid's progress, homework/exams, Web Push (payload-less: the service worker pulls /api/inbox),
 // scheduled reminders and parent reports (cron every 15 minutes), weekly email via Resend when configured.
 
+import { coach, review, transcribe, DAILY_LIMIT } from "./ai.js";
+
 const TZ = "Asia/Jerusalem";
 const DEFAULTS = { remind1: "17:00", remind2: "20:00", quietFrom: "21:30", quietTo: "07:00", maxDay: 3, noShabbat: false,
   emails: [], weeklyDay: 5, weeklyHour: "12:00", minScore: 85, kidName: "לילי" };
+const GOAL_MIN = 10, REPORT_AT = "21:00";
 
 const TOPIC_HE = { ps:"הווה פשוט", pp:"הווה מתמשך", qn:"שאלות ושלילה", st:"פעלי מצב", nf:"עתיד קרוב", pa:"עבר פשוט", pg:"עבר מתמשך",
   fw:"עתיד will / going to", pf:"הווה מושלם", pfd:"הווה מושלם for/since", mod:"פעלים מודאליים", cmp:"השוואה", qty:"כמויות",
-  adv:"תואר הפועל", rep:"דיבור עקיף", ger:"Gerund", pas:"סביל", rel:"משפטים מחוברים", voc:"אוצר מילים", read:"הבנת הנקרא", ws:"דפי העבודה" };
+  adv:"תואר הפועל", rep:"דיבור עקיף", ger:"Gerund", pas:"סביל", rel:"משפטים מחוברים", voc:"אוצר מילים", read:"הבנת הנקרא", ws:"דפי העבודה",
+  // Tia's track
+  be:"am / is / are", hv:"have / has", there:"there is / are", plur:"אחד והרבה", prep:"מילות מקום", poss:"שלי ושלך", can:"can", ing:"מה קורה עכשיו", simple:"מה קורה תמיד", phon:"צלילים ואיות" };
+// free-plan guards: the address of this server is public, so strangers must not be able to use up the daily allocation
+const MAX_FAMILIES = 20, NEW_FAMILIES_PER_DAY = 4, AI_PER_DAY_ALL = 400, PIN_TRIES = 8;
+async function bump(env, key, day) { return (await env.DB.prepare("INSERT INTO usage(family,day,n) VALUES(?,?,1) ON CONFLICT(family,day) DO UPDATE SET n=n+1 RETURNING n").bind(key, day).first()).n; }
 
 // ---------- utils ----------
 const enc = new TextEncoder();
@@ -126,6 +134,29 @@ async function weekly(env, fam, s, l) {
   }
 }
 
+// ---------- daily report ----------
+// sent when the day's lesson is done, or at 21:00 if she practised but did not finish
+async function daily(env, fam, s, finished) {
+  const l = local();
+  const row = await env.DB.prepare("SELECT sum FROM kidstate WHERE family=?").bind(fam.id).first();
+  const st = row && row.sum ? JSON.parse(row.sum) : {};
+  const day = (st.days || {})[l.day] || {};
+  const events = (await env.DB.prepare("SELECT type,data,ts FROM event WHERE family=? AND ts>? ORDER BY ts").bind(fam.id, Date.now() - 864e5).all()).results
+    .filter(e => local(new Date(e.ts)).day === l.day).map(e => { try { return { type: e.type, ...JSON.parse(e.data) }; } catch { return null; } }).filter(Boolean);
+  const mins = Math.round((day.sec || 0) / 60), talks = events.filter(e => e.type === "talk"), writings = events.filter(e => e.type === "writing");
+  if (!day.q && !talks.length && !writings.length) return false;
+  if (!(await once(env, fam.id, l.day, "p:daily"))) return false;
+  const weak = summarize(st, s, dayShift(l.day, -6), l.day).weak;
+  const lines = [
+    `${mins} דק׳ · ${day.q || 0} תשובות, ${day.q ? Math.round((day.c || 0) / day.q * 100) : 0}% נכון`,
+    talks.length ? `דיברה: ${talks.reduce((a, t) => a + (t.n || 0), 0)} משפטים` : "לא דיברה היום",
+    writings.length ? "כתבה טקסט" : "",
+    weak.length ? `לחזק: ${weak[0]}` : "",
+  ].filter(Boolean);
+  await notify(env, fam.id, "parent", `${finished ? "✅" : "📋"} הדוח היומי: ${s.kidName}${finished ? "" : " (חלקי)"}`, lines.join(" · "), "daily");
+  return true;
+}
+
 // ---------- cron ----------
 async function tick(env) {
   const l = local(), now = Date.now();
@@ -161,6 +192,7 @@ async function tick(env) {
         if (kids.length && !kids.some(k => k.push_ok) && await once(env, fam.id, l.day, "p:nopush"))
           await notify(env, fam.id, "parent", "ההתראות אצל " + s.kidName + " כבויות", "תזכורות ושיעורי בית לא יגיעו אליה. אפשר להפעיל באפליקציה: הורה ← הגדרות.", "nopush");
       }
+      if (l.hm >= REPORT_AT) await daily(env, fam, s, ((st.days || {})[l.day]?.sec || 0) >= GOAL_MIN * 60);
       // weekly report
       if (l.wd === s.weeklyDay && l.hm >= s.weeklyHour && await once(env, fam.id, l.day, "p:weekly")) await weekly(env, fam, s, l);
       // housekeeping
@@ -177,7 +209,10 @@ async function api(req, env, path) {
   if (path === "/api/family" && m === "POST") {
     const pin = String(body.pin || ""); if (!/^\d{4,8}$/.test(pin)) return J({ error: "pin" }, 400);
     const id = rnd(9), code = newCode();
-    const settings = { ...DEFAULTS, kidName: String(body.kid || "לילי").slice(0, 20), emails: (body.emails || []).filter(e => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)).slice(0, 4) };
+    const total = (await env.DB.prepare("SELECT COUNT(*) n FROM family").first()).n;
+    if (total >= MAX_FAMILIES || (await bump(env, "*new", local().day)) > NEW_FAMILIES_PER_DAY) return J({ error: "full" }, 429);
+    // one family per child: progress, homework and reports are never shared between sisters
+    const settings = { ...DEFAULTS, profile: body.profile === "tia" ? "tia" : "lily", kidName: String(body.kid || "לילי").slice(0, 20),emails: (body.emails || []).filter(e => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)).slice(0, 4) };
     await env.DB.prepare("INSERT INTO family(id,code,pin,kid,settings,created) VALUES(?,?,?,?,?,?)").bind(id, code, await sha(id + pin), settings.kidName, JSON.stringify(settings), Date.now()).run();
     return J({ code, token: await newDevice(env, id, "parent"), role: "parent" });
   }
@@ -186,7 +221,13 @@ async function api(req, env, path) {
     const f = await env.DB.prepare("SELECT * FROM family WHERE code=?").bind(code).first();
     if (!f) return J({ error: "code" }, 404);
     const role = body.role === "parent" ? "parent" : "kid";
-    if (role === "parent" && (await sha(f.id + String(body.pin || ""))) !== f.pin) return J({ error: "pin" }, 403);
+    const profile = JSON.parse(f.settings || "{}").profile || "lily";
+    if (body.profile && body.profile !== profile) return J({ error: "profile", profile }, 409);
+    if (role === "parent" && (await sha(f.id + String(body.pin || ""))) !== f.pin) {
+      if ((await bump(env, "pin:" + f.id, local().day)) > PIN_TRIES) return J({ error: "locked" }, 429);
+      return J({ error: "pin" }, 403);
+    }
+    if (role === "parent") { const u = await env.DB.prepare("SELECT n FROM usage WHERE family=? AND day=?").bind("pin:" + f.id, local().day).first(); if (u && u.n >= PIN_TRIES) return J({ error: "locked" }, 429); }
     return J({ token: await newDevice(env, f.id, role), role });
   }
   const a = await auth(env, req); if (!a) return J({ error: "auth" }, 401);
@@ -222,13 +263,38 @@ async function api(req, env, path) {
     return J({ ok: true, item: merged });
   }
   if (path === "/api/event" && m === "POST" && kid) {
-    const t = String(body.type || ""); const d = { ...body }; delete d.type;
-    await env.DB.prepare("INSERT INTO event(family,ts,type,data) VALUES(?,?,?,?)").bind(F, Date.now(), t, JSON.stringify(d).slice(0, 4000)).run();
+    const t = String(body.type || "").slice(0, 20); const d = { ...body }; delete d.type;
+    // keep the stored row valid JSON: drop the oldest detail instead of cutting the string
+    let data = JSON.stringify(d);
+    while (data.length > 6000 && Array.isArray(d.turns) && d.turns.length) { d.turns.shift(); data = JSON.stringify(d); }
+    if (data.length > 6000) data = "{}";
+    await env.DB.prepare("INSERT INTO event(family,ts,type,data) VALUES(?,?,?,?)").bind(F, Date.now(), t, data).run();
     const S = a.settings;
+    if (t === "talk" && d.n > 0) await notify(env, F, "parent", `🦊 ${S.kidName} דיברה אנגלית עם מילו`, `${d.title || ""}: ${d.good}/${d.n} משפטים נכונים. השיחה המלאה בלוח ההורה.`, "talk");
+    if (t === "writing") await notify(env, F, "parent", `✍️ ${S.kidName} כתבה באנגלית`, `${d.words || 0} מילים${d.clean ? ", בלי טעויות" : ""}. הטקסט בלוח ההורה.`, "writing");
     if (t === "round" && d.n > 0) await notify(env, F, "parent", `${S.kidName} סיימה: ${d.label}`, `${d.c}/${d.n} (${d.pct}%) · ${d.mins} דק׳${d.hwDone ? " · 📝 שיעורי בית הושלמו" : ""}${d.fast >= 3 ? " · ⚠️ ענתה מהר מאוד" : ""}`, "round");
     if (t === "mastered") await notify(env, F, "parent", `👑 ${S.kidName} שולטת בנושא חדש`, d.label, "mastered");
-    if (t === "plan_done") await notify(env, F, "parent", `🎉 ${S.kidName} השלימה את השיעור של היום`, "כל הצעדים של היום בוצעו", "plan");
+    if (t === "plan_done" && !(await daily(env, a.fam, S, true))) await notify(env, F, "parent", `🎉 ${S.kidName} השלימה את השיעור של היום`, "כל הצעדים של היום בוצעו", "plan");
     return J({ ok: true });
+  }
+  // AI for the child (and for a parent who wants to try it). Capped per family per day.
+  if ((path === "/api/coach" || path === "/api/write" || path === "/api/stt") && m === "POST") {
+    if (!env.AI) return J({ error: "no-ai" }, 503);
+    const day = local().day;
+    if ((await bump(env, F, day)) > DAILY_LIMIT || (await bump(env, "*ai", day)) > AI_PER_DAY_ALL) return J({ error: "limit" }, 429);
+    try {
+      if (path === "/api/stt") {
+        const audio = String(body.audio || "");
+        if (audio.length < 500 || audio.length > 1400000) return J({ error: "audio" }, 400);
+        return J({ text: await transcribe(env, audio) });
+      }
+      const out = path === "/api/coach" ? await coach(env, body) : await review(env, body);
+      if (out.flag && kid && await once(env, F, day, "p:flag")) await notify(env, F, "parent", `❗ כדאי לדבר עם ${a.settings.kidName}`, "משהו שנאמר לאפליקציה נשמע כמו מצוקה. ייתכן שזו טעות של ה-AI, אבל כדאי לבדוק.", "flag");
+      return J(out);
+    } catch (e) {
+      console.log("ai", path, e && e.message);
+      return J({ error: "ai" }, /4006|3036|quota|neurons/i.test(String(e && e.message)) ? 429 : 502);
+    }
   }
   if (path === "/api/push" && m === "POST") {
     if (!body.sub || !body.sub.endpoint) return J({ error: "sub" }, 400);

@@ -1,3 +1,5 @@
 worker/node_modules/
 worker/.wrangler/
 .dev.vars
+dist/
+__pycache__/

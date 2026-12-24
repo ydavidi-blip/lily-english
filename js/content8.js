@@ -252,7 +252,7 @@ GRAMMAR.length=0;CURRICULUM.forEach(k=>GRAMMAR.push(k));
 const BE=["am","is","are","was","were"];
 function vinfo(w){for(const b in V){const v=V[b];if(w===v.b)return {v,f:"b"};if(w===v.s)return {v,f:"s"};if(w===v.ing)return {v,f:"ing"};if(w===v.past)return {v,f:"past"};if(w===v.pp)return {v,f:"pp"}}return null}
 function diagnose(item,given){
-  if(!item.a||!given)return "";
+  if(!item.a||!given||item.k==="plur")return ""; /* nouns: "watch → watches" is not about he/she/it */
   const g=norm(given).split(" "),a=norm(item.a[0]).split(" ");
   const last=x=>x[x.length-1];
   const gv=vinfo(last(g)),av=vinfo(last(a));
